@@ -32,7 +32,7 @@ jobs:
       REDIS_URL: redis://127.0.0.1:6390/15
       SOLID_ENGINE_BIN: ${{ github.workspace }}/tmp/solid-engine/1.3.0
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Look for SolidEngine in the cache
         id: solid-engine
@@ -100,7 +100,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v4
         with:
