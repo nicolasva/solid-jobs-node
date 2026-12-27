@@ -417,6 +417,9 @@ SOLID_ENGINE_BIN=/chemin/vers/solid-engine-server REDIS_URL=redis://127.0.0.1:63
 Les tests utilisent `FLUSHDB` sur la base indiquée : n'utilisez pas une base de production. Sans `SOLID_ENGINE_BIN`, les tests qui ont
 besoin d'un vrai serveur SolidEngine sont sautés.
 
+GitHub lance toute la suite à chaque changement, sous Linux et macOS, avec Node 20 à 26, Ruby 3.2 à 4.0 et SolidEngine 1.3.0, puis
+les tests SolidEngine avec sa version 1.2.1. Un test sauté y compte comme un échec.
+
 ## Licence
 
 LGPL-3.0-or-later — voir [LICENSE.txt](LICENSE.txt).

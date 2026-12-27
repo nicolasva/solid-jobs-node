@@ -10,6 +10,7 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { SolidEngine, SolidEngineError } = require('../lib/backends/solid_engine');
 const { Blueprint } = require('../lib/blueprint');
+const { untilItListens } = require('./support/solid_engine');
 
 const BIN = process.env.SOLID_ENGINE_BIN;
 const envelope = (extra = {}) => ({ task: 'Demo', arguments: [1], channel: 'default', ...extra });
@@ -18,11 +19,11 @@ async function withEngine(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'solid-engine-test-'));
   const sock = path.join(dir, 'engine.sock');
   const cfg = path.join(dir, 'engine.toml');
-  fs.writeFileSync(cfg, `[server]\nunix_socket = "${sock}"\n`);
+  fs.writeFileSync(cfg, `[server]\nunix_socket = "${sock}"\ntcp_addr = "127.0.0.1:0"\n`);
   const proc = spawn(BIN, ['--config', cfg], { stdio: 'ignore' });
-  for (let i = 0; i < 50 && !fs.existsSync(sock); i += 1) await new Promise((r) => setTimeout(r, 100));
   const backend = new SolidEngine({ url: `unix://${sock}` });
   try {
+    await untilItListens(sock, proc);
     await fn(backend, sock);
   } finally {
     backend.close();

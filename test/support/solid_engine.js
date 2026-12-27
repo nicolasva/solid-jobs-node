@@ -2,12 +2,31 @@
 
 // A real solid-engine-server on its own Unix socket (set SOLID_ENGINE_BIN).
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { sleep } = require('../../lib/utilities');
 
 const BIN = process.env.SOLID_ENGINE_BIN;
+
+const accepts = (socket) => new Promise((resolve) => {
+  const client = net.connect(socket, () => resolve(true));
+  client.on('error', () => resolve(false));
+  client.end();
+});
+
+// The file of the socket exists a moment before the server listens.
+async function untilItListens(socket, child) {
+  const limit = Date.now() + 30_000;
+  while (!await accepts(socket)) {
+    if (child.exitCode !== null || Date.now() > limit) {
+      child.kill('SIGKILL');
+      throw new Error('solid-engine-server did not start');
+    }
+    await sleep(20);
+  }
+}
 
 class SolidEngineServer {
   // durable: jobs survive the end of the server
@@ -34,7 +53,7 @@ class SolidEngineServer {
   async boot() {
     fs.rmSync(this.socket, { force: true });
     this.process = spawn(BIN, ['--config', path.join(this.directory, 'engine.toml')], { stdio: 'ignore' });
-    for (let turn = 0; turn < 100 && !fs.existsSync(this.socket); turn += 1) await sleep(50);
+    await untilItListens(this.socket, this.process);
   }
 
   async end(signal = 'SIGTERM') {
@@ -51,4 +70,4 @@ class SolidEngineServer {
   }
 }
 
-module.exports = { SolidEngineServer, engineTest: { skip: !BIN && 'SOLID_ENGINE_BIN not set' } };
+module.exports = { SolidEngineServer, untilItListens, engineTest: { skip: !BIN && 'SOLID_ENGINE_BIN not set' } };

@@ -21,12 +21,41 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest]
-        node: ["22", "24"]
-        ruby: ["3.3", "3.4"]
+        node: ["20", "22", "24", "26"]
+        include: # each Node with another Ruby
+          - { node: "20", ruby: "3.2" }
+          - { node: "22", ruby: "3.3" }
+          - { node: "24", ruby: "3.4" }
+          - { node: "26", ruby: "4.0" }
     env:
       REDIS_URL: redis://127.0.0.1:6390/15
+      SOLID_ENGINE_BIN: ${{ github.workspace }}/tmp/solid-engine/1.3.0
     steps:
       - uses: actions/checkout@v4
+
+      - name: Look for SolidEngine in the cache
+        id: solid-engine
+        uses: actions/cache@v6
+        with:
+          path: tmp/solid-engine
+          key: solid-engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+
+      # Commits, because a tag can be moved. SolidEngine is tested with Rust 1.97.1.
+      - name: Compile SolidEngine
+        if: steps.solid-engine.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --no-self-update
+          git clone -q https://github.com/nicolasva/solid-engine tmp/source
+          mkdir -p tmp/solid-engine
+          cd tmp/source
+          while read -r version commit; do
+            git checkout -q "$commit"
+            cargo +1.97.1 build --release --locked --package solid-engine-server
+            cp target/release/solid-engine-server "../solid-engine/$version"
+          done <<END
+          1.2.1 3d77b21176694a256ecc7979cdfb0cd188091e22
+          1.3.0 e59ad0cc3df50e28a241a499fabcb7be78f3fb1d
+          END
 
       - uses: actions/setup-node@v4
         with:
@@ -51,7 +80,19 @@ jobs:
           for _ in $(seq 1 30); do redis-cli -p 6390 ping && break; sleep 0.5; done
 
       - name: Run tests
-        run: bundle exec npm test
+        shell: bash # with pipefail
+        run: bundle exec npm test | tee tests.log
+
+      - name: Run the SolidEngine tests with its version 1.2.1
+        shell: bash
+        run: |
+          export SOLID_ENGINE_BIN="$PWD/tmp/solid-engine/1.2.1"
+          bundle exec node --test --test-concurrency=1 test/engine_server.test.js test/solid_engine_backend.test.js | tee engine.log
+
+      - name: No test was skipped
+        run: |
+          grep -E '^(#|ℹ) skipped 0$' tests.log
+          grep -E '^(#|ℹ) skipped 0$' engine.log
 
   package:
     name: Pack
