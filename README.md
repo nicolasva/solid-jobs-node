@@ -6,24 +6,29 @@
 [![License: LGPL v3+](https://img.shields.io/npm/l/solid-jobs-node.svg)](LICENSE.txt)
 [![Documentation](https://img.shields.io/badge/docs-README-blue.svg)](https://github.com/nicolasva/solid-jobs-node#readme)
 
-Port Node.js de [solid-jobs](../solid-jobs) (Ruby) et [solid-jobs-py](../solid-jobs-py) (Python) : jobs fiables sur Redis,
+Port Node.js de [solid-jobs](https://github.com/nicolasva/solid-jobs) (Ruby), comme
+[solid-jobs-py](https://github.com/nicolasva/solid-jobs-py) (Python) : jobs fiables sur Redis ou sur SolidEngine, au choix,
 exécutés dans des **`worker_threads`** (un isolat V8 par worker, la boucle d'événements principale n'est jamais bloquée).
 
 **Redis n'est pas recodé en JavaScript.** Tout l'accès Redis passe par un processus compagnon Ruby
-(*sidecar*) qui embarque la gemme [`solid-redis`](https://github.com/nicolasva/solid-redis). Zéro dépendance npm.
+(*sidecar*) qui embarque la gemme [`solid-redis`](https://github.com/nicolasva/solid-redis). SolidEngine est appelé
+directement, sans Ruby. Zéro dépendance npm.
 
 ```
 [ Processus Node.js ]
    |-- Worker Thread 1 (isolat V8) --\
    |-- Worker Thread 2 (isolat V8) --+--> Socket Unix (0600) --> Sidecar Ruby (solid-redis) --> Redis
    |-- Worker Thread N (isolat V8) --/        JSON lines
+   |
+   \-- ou, sans Redis ni Ruby --------> Socket Unix ou TCP ---> SolidEngine
 ```
 
 ## Prérequis
 
 - Node.js >= 20
-- Ruby + `gem install solid-redis` (>= 1.0.13) ; `bundle install` fonctionne aussi via le `Gemfile`
-- Un serveur Redis
+- Pour Redis : un serveur Redis, Ruby et `gem install solid-redis` (**>= 2.0**) ; `bundle install` fonctionne aussi via le `Gemfile`
+- Pour SolidEngine : un serveur SolidEngine. Ni Redis ni Ruby ne sont alors nécessaires, voir
+  [Redis ou SolidEngine](#redis-ou-solidengine)
 
 ## Installation
 
@@ -64,7 +69,8 @@ await RecalculateAccount.withOptions({ channel: 'low' }).enqueue(42);
 ```
 
 Les tâches sont retrouvées par `static taskName` (défaut : nom de la classe) parmi les exports des fichiers `--require`.
-Les arguments doivent être JSON-natifs (`onComplexArguments` : `'raise'` par défaut, `'warn'` ou `'ignore'`).
+Les arguments doivent être JSON-natifs (`onComplexArguments` : `'raise'` par défaut, `'warn'` ou `'ignore'`). Un texte coupé au
+milieu d'un emoji et des arguments imbriqués sur plus de 998 niveaux sont toujours refusés : aucun worker ne pourrait les relire.
 
 Configuration programmatique :
 
@@ -80,14 +86,106 @@ REDIS_URL=redis://127.0.0.1:6379/0 solid-jobs-node -r ./myapp/jobs.js -c 4 --cha
 ```
 
 Options : `-r/--require` (répétable), `-C/--config` (JSON ou `.js`/`.cjs`), `-c/--concurrency`, `--channel nom[,poids]`,
-`-t/--timeout`, `--redis-url`, `--gateway-processes`, `--prefetch`, `--warm-ipc`. Signaux : `SIGTERM`/`SIGINT` arrêt gracieux (les jobs en cours sont terminés),
-`SIGTSTP` pause des réservations (quiet), `SIGTTIN` statut.
+`-t/--timeout`, `--redis-url`, `--backend`, `--engine-url`, `--gateway-processes`, `--prefetch`, `--warm-ipc`. Signaux :
+`SIGTERM`/`SIGINT` arrêt gracieux (voir [Arrêt](#arrêt)), `SIGTSTP` pause des réservations (quiet), `SIGTTIN` statut.
 
-Variables d'environnement : `REDIS_URL`, `SOLID_JOBS_RUBY` (commande ruby, ex. `bundle exec ruby`),
+Variables d'environnement : `REDIS_URL`, `SOLID_ENGINE_URL`, `SOLID_JOBS_RUBY` (commande ruby, ex. `bundle exec ruby`),
 `SOLID_JOBS_GATEWAY_SOCKET` (utiliser un sidecar déjà lancé), `SOLID_JOBS_GATEWAY_PROCESSES`, `SOLID_JOBS_PREFETCH` (`1`/`true`), `SOLID_JOBS_LOG_LEVEL`.
 
 Tests : `await Task.execute(...)` exécute en ligne ; `await Lab.capture(async () => { ... })` capture au lieu d'écrire
 dans Redis (`Task.captured()`, `Task.executeNext()`).
+
+## Redis ou SolidEngine
+
+Vos tâches ne changent pas : c'est la configuration qui dit où les jobs sont rangés. Sans ces options, tout reste dans Redis.
+
+```js
+configure({ backend: 'solid_engine', url: 'unix:///var/run/solidengine.sock' });   // ou 'tcp://127.0.0.1:7777'
+```
+
+```sh
+solid-jobs-node -r ./myapp/jobs.js --backend solid_engine --engine-url unix:///var/run/solidengine.sock
+```
+
+Avec SolidEngine seul, ni Redis ni Ruby ne sont nécessaires : aucun sidecar, aucun heartbeat, aucun scheduler ne démarre.
+
+On peut aussi choisir **file par file**, pour faire tourner les deux côte à côte et migrer progressivement :
+
+```js
+configure((config) => {
+  config.channels = ['critical', 'default', 'bulk'];
+  config.backends = {
+    engine: { adapter: 'solid_engine', url: 'unix:///var/run/solidengine.sock' },
+  };
+  config.channelBackends = { default: 'engine', bulk: 'engine' };    // 'critical' reste dans Redis
+});
+```
+
+Le même serveur lance alors `concurrency` workers pour Redis et `concurrency` workers pour SolidEngine. Dans un fichier de
+configuration JSON, les clés sont `backend`, `engine_url`, `backends` et `channel_backends`.
+
+Options d'un backend SolidEngine : `url`, `leaseMs` (30 000 ms : durée pendant laquelle un job est réservé ; elle est prolongée tant
+que le job tourne), `timeout` (5 000 ms par requête), `channelIds` (`{ bulk: 12 }`). Un backend Redis peut aussi avoir sa
+propre `url` : il sert à publier vers un autre Redis, dont les jobs ont besoin de leur propre serveur.
+
+| | Redis | SolidEngine |
+|---|---|---|
+| Au moins une fois, réservation, nouvelles tentatives, planification | oui | oui |
+| Récupération après un crash | oui (heartbeat, environ 60 s) | oui (fin de la réservation, 30 s par défaut) |
+| Pas de doublon pour un même identifiant de job | non | oui |
+| `getJob`, `cancel` | non | oui |
+| Archive des jobs abandonnés (`DiscardedTasks`), `IntegrityCheck`, compteurs | oui | non : le moteur garde lui-même ses jobs morts |
+| Durabilité | réglage de Redis | réglage du serveur : `memory` (par défaut, tout est perdu à l'arrêt), `balanced` ou `strict` |
+
+`backend.supports('get_job')` le dit au programme, et ce qu'un backend ne sait pas faire lève `NotSupported`.
+
+À savoir avec SolidEngine :
+
+- L'identifiant d'un job doit être un UUID (c'est le cas par défaut).
+- Une file y est un numéro, calculé à partir de son nom (CRC32, comme en Ruby et en Python). Deux noms peuvent donner le même :
+  en production, fixez-les avec `channelIds`.
+- Le moteur ne modifie pas un job rangé : `retry_channel` et les champs d'erreur (`exception_message`…) n'y existent pas, et
+  `retry_within` compte à partir de la création du job. `'drop'` et `'archive'` terminent tous deux le job.
+- Un worker qui meurt compte pour une tentative : un job « poison » s'arrête après `max_failures`.
+
+**Changer le backend d'une file ne déplace pas ses jobs.** Laissez un worker vider l'ancienne file, puis changez les programmes qui
+publient, puis les workers. Les jobs planifiés et en attente de nouvelle tentative restent dans Redis : quand l'un d'eux arrive à
+échéance alors que sa file est partie ailleurs, le scheduler le garde (événement `job.promotion_blocked`, un avertissement par
+minute). `HeldTasks` les liste, et `requeue()` les publie au nouvel endroit :
+
+```js
+const { HeldTasks } = require('solid-jobs-node');
+for (const task of await new HeldTasks().tasks()) await task.requeue();
+```
+
+## Quand la réponse de Redis se perd
+
+Depuis `solid-redis` 2.0, une écriture dont la réponse n'est jamais arrivée n'est plus renvoyée en cachette : Redis l'a
+peut-être exécutée. `enqueue` lève alors `RedisConnectionError` avec `error.outcomeUnknown === true` : **le job est peut-être
+enregistré**. Si vous le republiez, il peut tourner deux fois. Quand `outcomeUnknown` vaut `false`, le job n'a pas été enregistré.
+(`enqueueMany` publie par lots : une erreur ne concerne que le lot en cours, les précédents sont enregistrés.)
+
+```js
+try {
+  await RecalculateAccount.enqueue(42);
+} catch (error) {
+  if (error.outcomeUnknown) { /* peut-être enregistré : vérifier, ou republier si le job supporte de tourner deux fois */ }
+}
+```
+
+`SolidEngineConnectionError` a le même champ. Avec SolidEngine, republier **avec le même identifiant** ne crée pas de doublon :
+`withOptions({ id })`.
+
+Pour vos propres écritures, `idempotentCall` dit qu'une commande peut tourner deux fois ; elle est alors renvoyée d'elle-même :
+
+```js
+const { config } = require('solid-jobs-node');
+const redis = await config().connect();
+await redis.idempotentCall('SET', 'cle', 'valeur');
+```
+
+Côté serveur, un job terminé n'est pas relancé parce que Redis était absent : son worker répète la confirmation jusqu'à ce que Redis
+l'accepte, et ne prend pas d'autre job entre-temps.
 
 ## Concurrence
 
@@ -106,7 +204,7 @@ effet avec `--warm-ipc` (une seule connexion). Utile surtout pour des jobs court
 
 Les sidecars sont supervisés : le thread principal vérifie chaque seconde qu'ils tournent et relance un sidecar mort **sur la
 même socket**. Les workers qui y étaient connectés se reconnectent seuls et reprennent leur claim (testé : un sidecar tué
-en cours de run, 300 jobs sur 300 terminés).
+en cours de run, 300 jobs sur 300 terminés). Un programme qui ne fait que publier relance aussi le sien, à la publication suivante.
 
 ## Prefetch (`--prefetch`)
 
@@ -130,7 +228,7 @@ Option `--warm-ipc` (ou `configure({ warmIpc: true })`, ou `"warmIpc": true` dan
 ouvre **une seule connexion persistante** vers le sidecar et multiplexe dessus tout le trafic Redis des worker threads
 (workers, heartbeat, scheduler). Les workers envoient leurs requêtes par `postMessage` (clonage structuré V8) avec un
 identifiant de requête ; les réponses sont routées par cet identifiant, avec timeout de 30 s. Si la socket tombe, les
-requêtes en attente sont rejetées (le claim est alors rejoué) et la connexion se rétablit au appel suivant.
+requêtes en attente sont rejetées et la connexion se rétablit à l'appel suivant.
 
 ```
 Sidecar Ruby (solid-redis) <== socket 0600, JSON/ligne ==> Thread principal (multiplexeur)
@@ -145,18 +243,42 @@ Contrepartie : tout le trafic est sérialisé sur une seule connexion Redis (moi
 
 ## Garanties (identiques aux versions Ruby et Python)
 
-Même clavier de clés Redis (`solid_jobs:*`) et mêmes scripts Lua : réservation atomique avec jeton de claim
+Mêmes clés Redis (`solid_jobs:*`) et mêmes scripts Lua que la version 0.7.0 de Ruby, à l'octet près : réservation atomique avec jeton de claim
 (*fencing token*) dans une liste *claimed* par worker, ack/requeue protégés par ce jeton, ack différé fusionné avec la
 réservation suivante, récupération des claims de nœuds morts (pid disparu ou heartbeat > 60 s), retries avec backoff,
 archive des échecs, tâches planifiées, barrière de publication, `IntegrityCheck`.
 Livraison **at-least-once**, jamais exactly-once : rendez vos jobs idempotents.
 
+**Jobs planifiés** : le scheduler lit les jobs arrivés à échéance sans les retirer, puis les déplace un par un, chacun par un script
+atomique. Une réponse perdue ou un serveur tué à ce moment n'en perd aucun. Un membre illisible (JSON coupé, tâche absente…) part
+dans une quarantaine, octet pour octet, et n'empêche pas les autres d'avancer :
+
+```js
+const { QuarantinedTasks } = require('solid-jobs-node');
+for (const entry of await new QuarantinedTasks().tasks()) console.log(entry.reason, entry.raw);   // puis requeue(envelope) ou delete()
+```
+
+Les intercepteurs de publication s'exécutent quand le job est publié, pas une seconde fois quand il arrive à échéance.
+
 **Résilience aux crashs (chaos proof)** : si un thread worker meurt (exception non interceptée, `process.exit` dans une
 tâche), le Conductor le relance (backoff 100 ms → 5 s) avec le même identifiant ; le nouveau thread reprend le claim laissé
-en suspens et le job est rejoué. Si un worker ne s'arrête pas dans `timeout + 5 s`, il est terminé (`worker.terminate()`)
-et ses claims sont remis en file ; son ack tardif serait rejeté par le jeton. Si tout le processus meurt, les autres
+en suspens et le job est rejoué. Si tout le processus meurt, les autres
 nœuds (ou le redémarrage) récupèrent les claims dès que le pid a disparu ou que le heartbeat a expiré.
-Limite connue : un job « poison » qui plante le thread à chaque exécution sera rejoué en boucle (avec backoff).
+Limite connue : un job « poison » qui plante le thread à chaque exécution sera rejoué en boucle (avec backoff) sur Redis.
+
+## Arrêt
+
+À `SIGTERM` ou `SIGINT`, tous les workers sont prévenus en même temps et partagent le même délai : `timeout` (25 s par défaut), puis
+5 s. Les jobs en cours se terminent ; un job plus long est coupé (`worker.terminate()`) et rendu à sa file. Le heartbeat s'arrête
+en dernier : sans lui, un autre serveur reprendrait des jobs qui tournent encore ici.
+
+Un worker bloqué dans du code natif ne peut pas être coupé. Le serveur le signale, ses jobs seront repris par un autre serveur,
+et le processus se termine de force (`SIGKILL`, donc statut 137) : `process.exit` attendrait ce worker, peut-être pour toujours.
+Dans votre propre programme, `await server.stop()` renvoie l'état de chaque worker (`stopped`, `crashed`, `terminated` ou
+`abandoned`), et `server.abandoned` liste ce qui n'a pas pu être arrêté.
+
+Le sidecar ignore les signaux d'arrêt et se termine avec le serveur : systemd, Heroku et Ctrl-C envoient le signal à tous les processus à
+la fois, et les derniers jobs n'auraient plus pu être confirmés.
 
 ## Protocole du sidecar
 
@@ -165,10 +287,17 @@ Une requête JSON par ligne, une réponse par ligne :
 ```
 {"command": "RPOP", "args": ["queue"]}      -> {"status": "OK", "data": ...}
 {"pipeline": [["SET","a",1],["INCR","a"]]}  -> {"status": "OK", "data": [...]}
-erreur                                      -> {"status": "ERROR", "error": {"class": "...", "message": "..."}}
+erreur                                      -> {"status": "ERROR", "error": {"class": "...", "message": "...", "outcome_unknown": true}}
 ```
 
-Socket `0600` dans un répertoire temporaire `0700` ; le sidecar s'arrête quand le parent meurt (EOF sur stdin).
+- `"idempotent": true` : la commande peut tourner deux fois, elle est renvoyée si sa réponse se perd. Dans un pipeline, une telle commande
+  s'écrit `{"command": "SET", "args": ["a", 1], "idempotent": true}`.
+- `"outcome_unknown": true` : Redis a peut-être exécuté la commande.
+- Des octets qui ne sont pas de l'UTF-8 s'écrivent `{"base64": "..."}` ; avec `"exact": true`, ils reviennent sous cette forme.
+- Une ligne fait au plus 64 Mio ; au-delà, le sidecar répond par une erreur et ferme la connexion.
+
+Socket `0600` dans un répertoire temporaire `0700` ; le sidecar s'arrête quand le parent meurt (EOF sur stdin). Le client et
+le sidecar vont ensemble : un sidecar lancé à part (`SOLID_JOBS_GATEWAY_SOCKET`) doit avoir la même version.
 
 ## Benchmark : BullMQ vs solid-jobs-node
 
@@ -236,6 +365,7 @@ l'attente jusqu'à 250 ms après une longue inactivité subsiste. Le prefetch n'
 
 - Le sidecar Ruby est démarré une fois par processus et partagé par tous les threads (une connexion par thread).
 - Fichier de configuration : JSON ou module JS (pas de TOML dans Node).
+- `HeldTasks`, `QuarantinedTasks`, `Counters` et `IntegrityCheck` ne lisent que Redis.
 - Pas de Warm IPC Pool (spécifique à Python) ni d'adaptateur Rails.
 
 ## Développement
@@ -244,7 +374,11 @@ l'attente jusqu'à 250 ms après une longue inactivité subsiste. Le prefetch n'
 bundle install
 redis-server --port 6390 --save "" --appendonly no --daemonize yes
 REDIS_URL=redis://127.0.0.1:6390/15 npm test
+SOLID_ENGINE_BIN=/chemin/vers/solid-engine-server REDIS_URL=redis://127.0.0.1:6390/15 npm test
 ```
+
+Les tests utilisent `FLUSHDB` sur la base indiquée : n'utilisez pas une base de production. Sans `SOLID_ENGINE_BIN`, les tests qui ont
+besoin d'un vrai serveur SolidEngine sont sautés.
 
 ## Licence
 

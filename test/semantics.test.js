@@ -128,3 +128,46 @@ test('weighted channels are visited proportionally and paused channels skipped',
   await claim.refreshPaused();
   assert.deepEqual([...new Set(claim.availableChannels)], [keyspace.channel('b')]);
 });
+
+test('arguments that no worker could read are refused, and the deepest readable ones are taken', async () => {
+  const config = await setup();
+  const nested = (depth) => { let value = 1; for (let level = 0; level < depth; level += 1) value = level % 2 ? { value } : [value]; return value; };
+  config.onComplexArguments = 'ignore';
+  await assert.rejects(Record.enqueue(nested(999)), /nested too deeply/);
+  await Record.enqueue(nested(998));
+  assert.equal((await claimFor(config).next()).envelope.task, 'Record');
+});
+
+test('a job can throw anything', async () => {
+  const config = await setup();
+  config.defaultTaskOptions.max_failures = 3;
+  const redis = await config.connect();
+  for (const [thrown, message] of [[Object.create(null), '(its message cannot be read)'], [undefined, 'undefined'], ['text', 'text']]) {
+    await redis.call('FLUSHDB');
+    await Record.enqueue(1);
+    await FailurePolicy.call({ config, payload: (await claimFor(config).next()).envelope, error: thrown });
+    assert.equal(JSON.parse((await redis.call('ZRANGE', keyspace.RETRIES, 0, -1))[0]).exception_message, message);
+  }
+});
+
+test('a text that was cut in the middle of an emoji cannot make a job that no worker can take', async () => {
+  const config = await setup();
+  const cut = 'done \ud83d';
+  for (const [args, options] of [[[cut], {}], [[{ [cut]: 1 }], {}], [[cut], { delay: 60 }]]) {
+    await assert.rejects(Record.withOptions(options).enqueue(...args), /not valid Unicode/);
+  }
+  config.onComplexArguments = 'ignore';
+  await assert.rejects(Record.enqueue(cut), /not valid Unicode/);
+  await Record.enqueue('\\ud83d and \ud83d\ude00'); // a backslash, and a whole emoji
+  const claim = claimFor(config);
+  const record = await claim.next();
+  assert.deepEqual(record.envelope.arguments, ['\\ud83d and \ud83d\ude00']);
+  await FailurePolicy.call({ config, payload: record.envelope, error: new Error(cut) });
+  const redis = await config.connect();
+  const [stored] = await redis.call('ZRANGE', keyspace.RETRIES, 0, -1);
+  assert.equal(JSON.parse(stored).exception_message, 'done \ufffd');
+  await record.complete();
+  await redis.call('ZADD', keyspace.RETRIES, 1, stored);
+  await new Timer(config).enqueueDue();
+  assert.equal((await claim.next()).envelope.failure_count, 1);
+});
