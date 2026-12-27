@@ -418,7 +418,7 @@ Les tests utilisent `FLUSHDB` sur la base indiquée : n'utilisez pas une base de
 besoin d'un vrai serveur SolidEngine sont sautés.
 
 GitHub lance toute la suite à chaque changement, sous Linux et macOS, avec Node 20 à 26, Ruby 3.2 à 4.0 et SolidEngine 1.3.0, puis
-les tests SolidEngine avec sa version 1.2.1. Un test sauté y compte comme un échec.
+les tests SolidEngine avec sa version 1.2.1. Un test sauté y compte comme un échec, et une version n'est publiée que si tout est vert.
 
 ## Licence
 

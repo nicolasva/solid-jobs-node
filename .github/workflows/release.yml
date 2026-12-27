@@ -9,7 +9,11 @@ permissions:
   id-token: write
 
 jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
   release:
+    needs: checks # nothing is published when one of them fails
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
