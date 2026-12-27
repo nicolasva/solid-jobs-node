@@ -11,6 +11,7 @@ const { setup, teardown, recorder, waitFor, REDIS_URL } = require('./helpers');
 const { Marked, Record } = require('./support/jobs');
 const { Channel, Conductor } = require('../lib');
 const keyspace = require('../lib/keyspace');
+const { sleep } = require('../lib/utilities');
 
 const JOBS_FILE = path.join(__dirname, 'support', 'jobs.js');
 let file;
@@ -102,6 +103,20 @@ test('a signal that reaches all the processes of the server at once leaves no fi
     assert.equal(await redis.call('GET', keyspace.PROCESSED), '1');
     config.close();
   }
+});
+
+test('a second signal does not cut the job in progress: foreman sends two of them for one Ctrl-C', async () => {
+  const config = await boot();
+  await Marked.enqueue(file, 'last', 'wait', 2000);
+  const child = command('-t', '10');
+  await waitFor(() => marks().length === 1);
+  process.kill(-child.pid, 'SIGINT');
+  await sleep(300);
+  process.kill(-child.pid, 'SIGTERM');
+  assert.equal(await child.ended, 0);
+  const redis = await config.connect();
+  assert.deepEqual(await redis.call('KEYS', `${keyspace.PREFIX}:node:*`), [], 'the job would run again');
+  assert.equal(await redis.call('GET', keyspace.PROCESSED), '1');
 });
 
 test('the command obeys the signals that are sent to its node', async () => {

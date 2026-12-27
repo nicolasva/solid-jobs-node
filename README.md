@@ -306,6 +306,9 @@ Aucun délai ne peut exclure ce second passage : rendez vos jobs idempotents.
 5 s. Les jobs en cours se terminent ; un job plus long est coupé (`worker.terminate()`) et rendu à sa file. Le heartbeat s'arrête
 en dernier : sans lui, un autre serveur reprendrait des jobs qui tournent encore ici.
 
+Pendant l'arrêt, un autre signal est ignoré : `foreman`, par exemple, en envoie deux pour un seul Ctrl-C. Pour attendre moins longtemps,
+réduisez `--timeout`.
+
 Un worker bloqué dans du code natif ne peut pas être coupé. Le serveur le signale, ses jobs seront repris par un autre serveur,
 et le processus se termine de force (`SIGKILL`, donc statut 137) : `process.exit` attendrait ce worker, peut-être pour toujours.
 Dans votre propre programme, `await server.stop()` renvoie l'état de chaque worker (`stopped`, `crashed`, `terminated` ou

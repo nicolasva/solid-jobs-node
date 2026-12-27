@@ -63,6 +63,8 @@ Mettez à jour la gemme en même temps : `gem install solid-redis` (2.0 ou plus)
 - Une erreur de Redis (`LOADING` après un redémarrage, `READONLY`, `OOM`, droit ACL manquant) n'arrête plus un worker ni le heartbeat.
 - `systemctl stop`, Heroku et Ctrl-C envoient le signal d'arrêt à tous les processus à la fois : le sidecar s'arrêtait avant le serveur, et les
   jobs qui se terminaient ne pouvaient plus être confirmés. Ils étaient relancés ailleurs.
+- **Un second signal pendant l'arrêt ne coupe plus les jobs en cours.** `foreman`, par exemple, en envoie deux pour un seul Ctrl-C : le serveur
+  mourait aussitôt, et ses jobs attendaient d'être repris par un autre.
 - Un membre planifié illisible, une file cassée ou une erreur de récupération n'arrêtent plus le scheduler.
 - Un job dont le programme de publication a disparu en cours de route ne bloque plus sa file pendant 30 secondes.
 - La récupération et la promotion rendent le job tel qu'il a été écrit : les grands entiers et les listes vides ne changent plus.
