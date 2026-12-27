@@ -2,7 +2,7 @@
 
 ## 0.3.0
 
-Mettez à jour la gemme en même temps : `gem install solid-redis` (2.0 ou plus). Lisez aussi le deuxième point de « Changé ».
+Mettez à jour la gemme en même temps : `gem install solid-redis` (2.0 ou plus). Lisez aussi les trois premiers points de « Changé ».
 
 ### Sécurité
 
@@ -15,18 +15,29 @@ Mettez à jour la gemme en même temps : `gem install solid-redis` (2.0 ou plus)
   Voir « Redis ou SolidEngine » dans le README. Client SolidEngine natif (`Backends.SolidEngine`).
 - Un backend Redis peut avoir sa propre `url`, pour publier vers un autre Redis. Un serveur dont l'un des channels est dans un autre
   Redis que le sien ne démarre pas et dit pourquoi : il ne lirait jamais ces jobs.
-- `HeldTasks` : les jobs arrivés à échéance dont la file est partie vers un autre backend. `QuarantinedTasks` : les membres illisibles
-  mis de côté par le scheduler. `Counters#held` et `#quarantined`, `report.quarantined` dans `IntegrityCheck`, événements
+- `HeldTasks` : les jobs arrivés à échéance dont la file est partie vers un autre backend.
+- `QuarantinedTasks` : ce qui n'est pas un job, mis de côté octet pour octet, qu'il vienne des jobs planifiés, d'une file ou d'un serveur
+  qui a planté.
+- `Counters#held` et `#quarantined`, `report.quarantined` dans `IntegrityCheck`, événements
   `job.promotion_blocked` et `job.quarantined`.
 - `redisPool.idempotentCall` : une écriture qui peut tourner deux fois, et qui est donc renvoyée si sa réponse se perd.
 - `server.abandoned` : ce que `stop()` n'a pas pu arrêter.
 
 ### Changé
 
-- **`solid-redis` 2.0 est nécessaire** (`gem "solid-redis", "~> 2.0"`). Les scripts Lua sont ceux de SolidJobs 0.7.0 pour Ruby.
+- **`solid-redis` 2.0 est nécessaire** (`gem "solid-redis", "~> 2.0"`). Les scripts Lua sont ceux de SolidJobs 0.9.0 pour Ruby.
 - **Quand la réponse de Redis se perd, `enqueue` lève une erreur** (`RedisConnectionError`, `outcomeUnknown` vaut `true`) alors que le job est
   peut-être enregistré. Avant, l'écriture était renvoyée en cachette et le job pouvait être rangé deux fois. Voir « Quand la réponse de
   Redis se perd » dans le README.
+- **Les jobs d'un serveur qui a planté reviennent après 10 à 25 secondes sur le même hôte, et non plus tout de suite.** Il faut trois signes
+  de vie manqués, et plus seulement un processus disparu : un serveur dans un autre conteneur du même nom d'hôte pouvait perdre des jobs
+  qu'il exécutait encore. Pour les autres hôtes, c'est toujours une minute environ. Voir « Quand un serveur disparaît » dans le README.
+- Un serveur qui démarre ne reprend que les jobs des serveurs plantés de son propre hôte. Son scheduler s'occupe des autres hôtes, 30 à 45
+  secondes après le démarrage : il vérifie d'abord que ses propres signes de vie atteignent Redis.
+- `Backends.Redis#claim` renvoie `null` tant que le job précédent qu'il a donné pour cette file n'est pas réglé. Il en donnait un second, et le
+  premier ne pouvait plus être confirmé.
+- Un utilisateur Redis dont les commandes sont autorisées une par une a aussi besoin de `HEXISTS`, `PTTL`, `TYPE` et `ZSCORE`, et de `HKEYS`,
+  `HMGET` et `HSCAN` pour lire la quarantaine. Sans `PTTL`, les jobs d'un serveur planté ne reviennent pas ; les logs le disent.
 - Les intercepteurs de publication ne s'exécutent plus une seconde fois quand un job planifié arrive à échéance.
 - Un texte coupé au milieu d'un emoji et des arguments imbriqués sur plus de 998 niveaux sont refusés à la publication : le job était
   accepté, puis perdu quand un worker le prenait.
@@ -34,6 +45,19 @@ Mettez à jour la gemme en même temps : `gem install solid-redis` (2.0 ou plus)
 
 ### Corrigé
 
+- **Une panne de Redis de plus d'une minute ne fait plus tourner deux fois les jobs en cours.** Il ne restait aucun signe de vie : chaque
+  serveur croyait tous les autres morts et rendait leurs jobs à leurs files. Un redémarrage de Redis sur une sauvegarde de plus d'une minute
+  avait le même effet. Un serveur plus ancien le fait encore : tous ceux de ce Redis doivent être à jour, ceux de Ruby compris.
+- Un serveur dont l'horloge retarde de plus d'une minute ne se fait plus prendre ses jobs en cours : seul Redis mesure son silence.
+- **Un job sans `id`, ou que Node ne sait pas lire, ne bloque plus sa file.** Le worker qui le prenait plantait en boucle et ne faisait plus
+  rien d'autre. Ce job part maintenant en quarantaine.
+- Une entrée qui n'est pas du JSON n'est plus supprimée : elle part en quarantaine. Si Redis le refuse, par exemple à un utilisateur sans droit
+  sur `solid_jobs:quarantine:*`, elle reste dans sa file, derrière les jobs.
+- Un job dont Redis ne peut pas enregistrer la réservation, ou qu'il refuse de rendre à sa file après un crash, n'est plus supprimé. Il
+  n'empêche plus les autres de revenir, ni un serveur de démarrer.
+- Un job ne reste plus en plan quand Redis exécute une réservation après que le worker a cessé de l'attendre. Il ne tournait qu'une fois le
+  serveur arrêté.
+- Un job d'un serveur planté n'attend plus 30 secondes de plus quand la réponse de Redis se perd.
 - Un job planifié n'est plus perdu si la connexion à Redis se coupe pendant que le scheduler le déplace. Avant, il était retiré, puis republié.
 - Un job n'est plus relancé parce que Redis était absent au moment de le confirmer : le worker répète la confirmation.
 - Une erreur de Redis (`LOADING` après un redémarrage, `READONLY`, `OOM`, droit ACL manquant) n'arrête plus un worker ni le heartbeat.
@@ -45,6 +69,7 @@ Mettez à jour la gemme en même temps : `gem install solid-redis` (2.0 ou plus)
 - `requeue` publie le job avant de le retirer : une coupure entre les deux n'en perd plus.
 - Un programme qui ne fait que publier relance son sidecar mort. Avant, toutes ses publications échouaient jusqu'à son redémarrage.
 - `retryDelay` qui renvoie `NaN` ou l'infini, ou une erreur dont le message est illisible, ne cassent plus le traitement de l'échec.
+- Un worker qui plante pendant que les autres démarrent encore est relancé. Il ne l'était jamais, et son job attendait l'arrêt du serveur.
 - Arrêt : tous les workers partagent un seul délai, le heartbeat s'arrête en dernier, et aucun job n'est rendu à sa file tant qu'un worker peut
   encore l'exécuter.
 

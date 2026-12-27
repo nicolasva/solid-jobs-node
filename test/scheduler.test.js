@@ -4,6 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { setup, teardown, recorder, observer } = require('./helpers');
+const { writeLastingBeat, withBeatInterval } = require('./support/liveness');
 const { Channel, Counters, IntegrityCheck, PlannedTasks, Publisher } = require('../lib');
 const lib = require('../lib');
 const { Claim } = require('../lib/claim');
@@ -142,10 +143,11 @@ test('an error in recovery does not stop the promotion', async () => {
   await redis.call('SET', keyspace.claimed('gone:1:x', 0), 'not a list');
   await redis.call('ZADD', keyspace.PLANNED, 1, envelope('due'));
   const local = Object.assign(lib.Blueprint.fromSnapshot(config.snapshot()), { logger: config.logger, pollIntervalAverage: 0.05 });
+  await writeLastingBeat(redis, local.identity);
   let ticks = 0;
-  await new Timer(local).run(() => { ticks += 1; return ticks > 60; });
+  await withBeatInterval(0, () => new Timer(local).run(() => { ticks += 1; return ticks > 60; }));
   assert.equal((await ready(redis)).length, 1);
-  assert.equal(config.logger.lines.filter((line) => line.startsWith('error SolidJobs scheduler recovery failed')).length, 1);
+  assert.equal(config.logger.lines.filter((line) => line.startsWith('error SolidJobs could not give back the jobs of')).length, 1);
 });
 
 test('a job whose publisher has gone does not stop the jobs behind it', async () => {

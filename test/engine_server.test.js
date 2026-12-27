@@ -88,8 +88,8 @@ test('a job of an engine worker can publish to a Redis channel', engineTest, asy
 
 test('the lease of a job that blocks its thread is extended', engineTest, async () => {
   const config = await engineOnly();
-  config.backends = { solid_engine: { url: engine.url, leaseMs: 600 } };
-  const id = await Marked.enqueue(engine.file, 'spin', 'spin', 2500);
+  config.backends = { solid_engine: { url: engine.url, leaseMs: 2000 } };
+  const id = await Marked.enqueue(engine.file, 'spin', 'spin', 5000);
   server = await new Conductor(config).start();
   await waitFor(async () => (await config.engineBackend.job(id)).state === 'completed');
   assert.equal(count('spin'), 1);

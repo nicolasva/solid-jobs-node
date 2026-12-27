@@ -207,7 +207,7 @@ test('a job reserved during a stop is run, not given back', async () => {
 });
 
 test('a client never gives a request the reply of another one', async () => {
-  const client = new SolidEngine({ url: engine.url, timeout: 100 });
+  const client = new SolidEngine({ url: engine.url, timeout: 1000 });
   const body = Buffer.concat([Buffer.alloc(16), Buffer.from([0])]);
   const wrong = {
     'another request': (type, id) => frame(type | 0x80, id + 1n, body),

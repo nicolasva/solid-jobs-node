@@ -35,12 +35,10 @@ test('workers execute jobs and stop cleanly', async () => {
 
 test('no job runs twice when many workers start together', async () => {
   const config = await boot({ concurrency: 4 });
-  const redis = await config.connect();
   await jobs.Record.enqueueMany(Array.from({ length: 200 }, (_, i) => [i]));
   const conductor = await new Conductor(config).start();
-  await waitFor(async () => (await redis.call('LLEN', keyspace.channel('default'))) === 0);
+  await waitFor(async () => (await done(config)) === 200);
   await conductor.stop();
-  assert.equal(await done(config), 200);
   assert.equal(Number(await (await config.connect()).call('GET', keyspace.PROCESSED)), 200);
 });
 
@@ -81,6 +79,16 @@ test('a worker crash respawns the thread and replays the job (no loss)', async (
   const report = await IntegrityCheck.call({ expectedJobIds: [], ackedJobIds: [], config });
   assert.deepEqual(report.invalidReservations, []);
   assert.equal(await (await config.connect()).call('LLEN', keyspace.channel('default')), 0);
+});
+
+test('a worker that crashes while the others still start is started again', async () => {
+  const config = await boot();
+  config.requires = [JOBS_FILE, path.join(__dirname, 'support', 'slow_boot.js')];
+  await jobs.Crasher.enqueue('c1');
+  const conductor = await new Conductor(config).start();
+  await waitFor(async () => (await done(config)) === 1);
+  assert.equal(conductor.stats().restarts, 1);
+  await conductor.stop();
 });
 
 test('graceful stop drains in-flight jobs', async () => {

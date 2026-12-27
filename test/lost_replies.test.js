@@ -13,6 +13,7 @@ const { RESERVE } = require('../lib/claim');
 const { RedisConnectionError } = require('../lib/errors');
 const { register } = require('../lib/task');
 const { Timer } = require('../lib/timer');
+const { sleep } = require('../lib/utilities');
 const keyspace = require('../lib/keyspace');
 
 let relay;
@@ -63,6 +64,20 @@ test('a job whose reservation got no reply runs once', async () => {
   assert.equal(lost.hits, 1);
   assert.equal(await runs(redis, 'a'), 1);
   assert.equal(await redis.call('EXISTS', keyspace.claimed('host:1:engine', 0)), 0);
+});
+
+test('a reservation that Redis runs late leaves no job behind', async () => { // the worker has asked again meanwhile
+  const { config, redis } = await lossy();
+  const keys = Array.from({ length: 10 }, (_, index) => `late-${index}`);
+  for (const key of keys) await Counted.enqueue(key);
+  const late = relay.delay('claim_token = ARGV[1]', 600);
+  Counted.whileRunning = () => sleep(150);
+  const total = async () => (await Promise.all(keys.map((key) => runs(redis, key)))).reduce((sum, count) => sum + count);
+  await runEngine(config, async () => late.arrived && (await total()) >= 10
+    && (await redis.call('EXISTS', keyspace.claimed('host:1:engine', 0))) === 0);
+  assert.equal(await total(), 10);
+  assert.equal(await redis.call('LLEN', keyspace.channel('default')), 0);
+  assert.deepEqual(config.logger.lines.filter((line) => line.includes('stale')), []);
 });
 
 for (const lose of ['loseRequest', 'loseReply']) {

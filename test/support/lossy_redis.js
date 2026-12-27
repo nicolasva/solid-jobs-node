@@ -30,6 +30,9 @@ class LossyRedis {
   // ... or are answered with this error, and Redis does not get them.
   refuse(match, message, times = 1) { return this.rule('error', match, times, message); }
 
+  // The next request that contains `match` is cut, and Redis gets it `delay` ms later.
+  delay(match, delay) { return Object.assign(this.rule('late', match, 1), { delay, arrived: false }); }
+
   rule(kind, match, times, message) {
     const rule = { kind, match, times, message, hits: 0 };
     this.rules.push(rule);
@@ -54,7 +57,8 @@ class LossyRedis {
         return;
       }
       rule.hits += 1;
-      if (rule.kind === 'request') client.destroy();
+      if (rule.kind === 'late') setTimeout(() => this.deliver(chunk, rule), rule.delay);
+      if (['request', 'late'].includes(rule.kind)) client.destroy();
       else if (rule.kind === 'error') client.write(`-${rule.message}\r\n`);
       else {
         loseNext = true;
@@ -65,6 +69,19 @@ class LossyRedis {
       if (loseNext) client.destroy();
       else client.write(chunk);
     });
+  }
+
+  // Over a connection of its own: the one of the request has gone.
+  deliver(chunk, rule) {
+    const { port, hostname, pathname } = this.target;
+    const redis = net.connect({ port: Number(port), host: hostname });
+    this.sockets.add(redis);
+    redis.on('error', () => {});
+    redis.once('data', () => { // the database is selected
+      redis.once('data', () => { rule.arrived = true; });
+      redis.write(chunk);
+    });
+    redis.write(`SELECT ${pathname.slice(1)}\r\n`);
   }
 
   close() {
