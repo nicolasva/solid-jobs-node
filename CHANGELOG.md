@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.3.0
+## 0.3.1
+
+La 0.3.0 n'a pas été publiée : ses nouveautés sont ici. Vérifiée avec Node 20 à 26, Ruby 3.2 à 4.0, et SolidEngine 1.2.1 et 1.3.0.
 
 Mettez à jour la gemme en même temps : `gem install solid-redis` (2.0 ou plus). Lisez aussi les trois premiers points de « Changé ».
 
