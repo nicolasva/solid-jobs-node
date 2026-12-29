@@ -136,6 +136,7 @@ adresses, il l'écrit dans les logs et démarre.
 |---|---|---|
 | Au moins une fois, réservation, nouvelles tentatives, planification | oui | oui |
 | Récupération après un crash | oui (10 à 25 s sur le même hôte, environ une minute sinon) | oui (fin de la réservation, 30 s par défaut) |
+| Limite des crashs | `maxCrashes`, pour le seul job en cause | `max_failures + 1` essais, crashs et échecs ensemble |
 | Pas de doublon pour un même identifiant de job | non | oui |
 | `getJob`, `cancel` | non | oui |
 | Archive des jobs abandonnés (`DiscardedTasks`), `IntegrityCheck`, compteurs | oui | non : le moteur garde lui-même ses jobs morts |
@@ -150,7 +151,8 @@ adresses, il l'écrit dans les logs et démarre.
   en production, fixez-les avec `channelIds`.
 - Le moteur ne modifie pas un job rangé : `retry_channel` et les champs d'erreur (`exception_message`…) n'y existent pas, et
   `retry_within` compte à partir de la création du job. `'drop'` et `'archive'` terminent tous deux le job.
-- Un worker qui meurt compte pour une tentative : un job « poison » s'arrête après `max_failures`.
+- **Un crash coûte un essai à chaque job que le worker ou le serveur avait réservé.** Avec `maxFailures = 0`, le premier les termine tous.
+  Voir [Quand un job arrête son serveur à chaque fois](#quand-un-job-arrête-son-serveur-à-chaque-fois).
 
 **Changer le backend d'une file ne déplace pas ses jobs.** Laissez un worker vider l'ancienne file, puis changez les programmes qui
 publient, puis les workers. Les jobs planifiés et en attente de nouvelle tentative restent dans Redis : quand l'un d'eux arrive à
@@ -216,7 +218,8 @@ Désactivé par défaut. Avec `--prefetch` (ou `SOLID_JOBS_PREFETCH=1`, ou `conf
 slots de réservation indépendants : pendant que le job du slot A s'exécute, la réservation du slot B est déjà en vol. Chaque
 slot a sa propre liste `claimed`, son propre claim et son propre fencing token ; les scripts Lua et la récupération après
 crash sont inchangés. Au plus **un** job supplémentaire est détenu par worker, et seulement avec la réservation fiable.
-Un job préchargé reste donc visible et récupérable par la reprise après crash. Un job synchrone bloquant le thread, la
+Un job préchargé reste donc visible et récupérable par la reprise après crash, et ce crash ne compte pas contre lui
+([détails](#quand-un-job-arrête-son-serveur-à-chaque-fois)). Un job synchrone bloquant le thread, la
 réservation anticipée est écrite avant le démarrage du job (un tour de boucle d'événements) : sans cela, elle n'était
 envoyée qu'à la fin du job et le prefetch restait sans effet sur les jobs CPU (25 % de jobs déjà réservés au lieu de ~100 %).
 
@@ -247,7 +250,7 @@ Contrepartie : tout le trafic est sérialisé sur une seule connexion Redis (moi
 
 ## Garanties (identiques aux versions Ruby et Python)
 
-Mêmes clés Redis (`solid_jobs:*`) et mêmes scripts Lua que la version 0.9.0 de Ruby, à l'octet près : réservation atomique avec jeton de claim
+Mêmes clés Redis (`solid_jobs:*`) et mêmes scripts Lua que la version 0.12.0 de Ruby, à l'octet près : réservation atomique avec jeton de claim
 (*fencing token*) dans une liste *claimed* par worker, ack/requeue protégés par ce jeton, ack différé fusionné avec la
 réservation suivante, récupération des jobs d'un serveur disparu (voir plus bas), retries avec backoff,
 archive des échecs, tâches planifiées, barrière de publication, `IntegrityCheck`.
@@ -267,9 +270,10 @@ for (const entry of await new QuarantinedTasks().tasks()) console.log(entry.reas
 Les intercepteurs de publication s'exécutent quand le job est publié, pas une seconde fois quand il arrive à échéance.
 
 **Résilience aux crashs (chaos proof)** : si un thread worker meurt (exception non interceptée, `process.exit` dans une
-tâche), le Conductor le relance avec le même identifiant ; le nouveau thread reprend le claim laissé en suspens et le job est rejoué. Voir
+tâche), le Conductor rend son job à sa file et le remplace. Voir
 [Quand une partie du serveur s'arrête seule](#quand-une-partie-du-serveur-sarrête-seule). Si tout le processus meurt, un autre serveur reprend
-ses jobs : voir « Quand un serveur disparaît ».
+ses jobs : voir « Quand un serveur disparaît ». Un job qui recommence à chaque fois finit parmi les jobs abandonnés : voir
+[Quand un job arrête son serveur à chaque fois](#quand-un-job-arrête-son-serveur-à-chaque-fois).
 
 **Options illisibles** : un job dont un autre programme a mal écrit `max_failures` ou `retry_within` n'est pas repris quand il échoue. Il part
 dans les échecs, avec un avertissement.
@@ -329,14 +333,99 @@ défaut ou d'un job qui appelle `process.exit`, le serveur le remplace et contin
   part aussi vers `config.instrumenter` (`component`, `error_class`, `error_message` et les identifiants du job).
 - Un nouveau worker, ou un nouveau scheduler, prend sa place après 100 ms. S'il n'arrive pas à démarrer, ou si le scheduler s'arrête encore,
   la pause passe à 500 ms, puis 2 et 5 secondes.
-- Le job en cours tourne à nouveau, dans le même worker. Avec SolidEngine, il revient à la fin de sa réservation.
+- Le job en cours retourne dans sa file, puis le nouveau worker démarre. Si Redis ne répond pas à ce moment, ce worker l'attend. Avec
+  SolidEngine, le job revient à la fin de sa réservation.
 
 Pendant ce temps, `server.running()` reste vrai. `server.stats().restarts` compte les remplacements.
 
-**Avec Redis, un job qui arrête son worker à chaque fois revient sans fin**, et les autres jobs de ce worker attendent. C'est le cas d'un job
-qui appelle `process.exit`, mais aussi d'une erreur levée dans un `setTimeout`, ou d'une promesse rejetée que personne n'attend, par exemple
-quand un `await` manque. L'erreur dans les logs donne l'identifiant du job et sa classe : corrigez la tâche, puis redémarrez le serveur. Avec
-SolidEngine, un tel job s'arrête après `max_failures`.
+## Quand un job arrête son serveur à chaque fois
+
+Un job arrête son worker quand il appelle `process.exit`, mais aussi quand une erreur est levée dans un `setTimeout`, ou quand personne
+n'attend une promesse rejetée, par exemple parce qu'un `await` manque. S'il fait planter Node.js ou prend la mémoire de toute la machine, il
+arrête le serveur entier. Le job revient, et recommence.
+
+Jusqu'à la 0.4.0, rien ne limitait cela dans Redis, et un long job qui tournait à côté pouvait ne jamais se terminer. Depuis la 0.5.0, un job
+revient `maxCrashes` fois, 3 par défaut. Au crash suivant, il part dans les jobs abandonnés :
+
+```js
+const { configure, DiscardedTasks } = require('solid-jobs-node');
+configure({ maxCrashes: 3 });       // null : il revient à chaque fois, comme jusqu'à la 0.4.0
+
+for (const task of await new DiscardedTasks().locate('7ec33ed5-1b77-4bde-8960-bd77231f10ef')) {
+  console.log(task.envelope.exception_message);   // « its server has ended 4 times while it was running »
+  await task.requeue();                           // ses crashs sont oubliés
+}
+```
+
+Ce réglage se fait dans le programme, par exemple dans un fichier chargé avec `--require`.
+
+**Un crash, c'est la fin d'un serveur, ou d'un de ses workers, pendant qu'il exécutait ce job.** Celui qui reprend le job compte ce crash, dans
+le script qui déplace le job :
+
+- Les crashs d'un job sont dans `solid_jobs:crashes:<id>`, un champ par réservation. Une réponse perdue, ou deux serveurs qui reprennent le
+  même job, ne comptent qu'un crash. Redémarrer tous les serveurs n'y change rien.
+- Redis les oublie 72 heures après le dernier, et quand le job est abandonné.
+- La limite est celle du serveur qui exécutait le job.
+
+**Un job n'est abandonné que s'il tournait seul à son dernier crash.** Quand tout le serveur s'arrête, Redis ne sait pas lequel de ses jobs en
+est la cause. Un job qui a atteint la limite, et qui avait des voisins lors d'un de ces crashs, tourne donc seul la fois suivante :
+
+- Le serveur qui le trouve ne prend pas d'autre job, laisse 60 secondes aux siens pour finir, puis l'exécute. Les logs disent
+  `lets job … run alone`.
+- S'il se termine bien, c'est tout. Si son serveur s'arrête, il est abandonné.
+- Après 60 secondes, les autres workers reprennent. Si le serveur s'arrête plus tard, avec d'autres jobs, rien n'est décidé, et le job sera
+  seul deux fois plus longtemps la fois suivante, 68 heures au plus.
+- Deux jobs de ce genre ne tournent jamais ensemble sur un serveur : le second passe derrière les autres de sa file. Les autres serveurs
+  continuent comme d'habitude.
+
+Les voisins du job en cause ne sont donc pas abandonnés avec lui. Ils tournent seuls une fois, et se terminent. Quand seul un worker
+s'arrête, le serveur sait quel job en est la cause : lui seul compte, et personne n'attend.
+
+**Ce qui ne compte pas**
+
+| Ce qui s'est passé | Ce que devient le job |
+|---|---|
+| Le serveur devait s'arrêter, puis son processus a été tué avant la fin du job | Il revient. Le serveur avait marqué ses réservations (`stopping`) |
+| Un démarrage a échoué alors que le job avait commencé | Il revient |
+| Le job était seulement réservé, derrière un autre (`--prefetch`) | Il revient |
+| Le serveur était coupé de Redis ou suspendu, et continue | Le crash compte quand un autre serveur reprend le job. Le premier le retire quand il finit le sien |
+| Un programme prend lui-même des jobs, avec `backend.claim` | Ils reviennent. Un tel programme n'a pas de signe de vie, et semble mort pendant qu'il travaille |
+
+**Ce que Redis ne distingue pas d'un crash du job.** Tout cela compte pour les jobs en cours. Un job dont c'est le dernier crash, et qui était
+seul, est abandonné à tort. Ses données sont gardées : republiez-le.
+
+| Ce qui s'est passé | Remarque |
+|---|---|
+| La machine est perdue, quelqu'un envoie `SIGKILL`, ou le système arrête le serveur parce qu'un autre processus prend la mémoire | Pour un long job, il en faut quatre, à moins de 72 heures les uns des autres |
+| Un serveur s'arrête sans cesse pour une raison à lui, par exemple une version défectueuse | Réparez-le, puis republiez les jobs. `maxCrashes: null` l'évite, mais alors rien n'est compté |
+| Un job précédent a laissé un `setTimeout`, une promesse ou de la mémoire, et c'est cela qui arrête le worker | Le job en cours paie pour lui |
+| Le job venait de finir : sa confirmation part avec la réservation suivante | Il compte comme en cours, et tourne une seconde fois |
+| Avec `--prefetch`, un job arrête son serveur à son premier essai, juste après la fin d'un autre | Ce crash peut compter pour l'autre. Dès le deuxième essai, il compte pour le bon |
+| Le serveur devait s'arrêter alors que Redis ne répondait pas | Il ne peut pas marquer ses réservations. Les logs disent `could not tell Redis that this server stops` |
+| Le serveur a pris le job au moment même de l'arrêt | La marque peut arriver trop tôt |
+| Le serveur est coupé de Redis plus de 60 secondes, alors qu'il exécute seul un job qui a déjà atteint la limite | Le job est abandonné alors qu'il continue. Sa confirmation est ensuite refusée, et les logs le disent |
+| Redis redémarre sur une ancienne copie | Les crashs depuis cette copie sont oubliés, comme tout le reste |
+
+**Ce qui est gardé.** Le job est dans `DiscardedTasks` tel qu'il a été publié, avec `exception_type` (`SolidJobs::TooManyCrashes`),
+`exception_message` et `crash_count`. `requeue()` le republie, et son compte repart de zéro. Une erreur dans les logs donne son identifiant.
+`afterFinalFailure` n'est pas appelé : le code de l'application est peut-être ce qui arrête les serveurs.
+
+**Les événements.** `job.crashed` arrive à chaque crash, avec `crashes`, `max_crashes`, `jobs_in_progress` (combien de jobs ont pu en être la
+cause) et `abandoned`. `node_id` est le serveur qui s'est arrêté, `reservation_id` et `attempt` sont ceux de la réservation. Puis vient
+`job.recovered`, ou `job.dead` avec `error_class` et `error_message`.
+
+**Avec SolidEngine**, c'est le moteur qui compte, et autrement. Chaque réservation est un essai, qu'elle finisse par un échec ou par un crash,
+et un job est mort après `max_failures + 1` essais, 26 par défaut. Le moteur ne sait pas quel job est en cause : un crash coûte un essai à tous
+les jobs que le serveur avait réservés. Il n'émet pas `job.dead` dans ces cas. Sur un serveur qui exécute aussi des jobs de SolidEngine, l'un
+d'eux est peut-être en cause : un job de Redis n'y est abandonné qu'après sept crashs de plus.
+
+**Plusieurs versions en même temps.** Elles se comprennent, aussi d'un langage à l'autre. Un serveur plus ancien ne compte rien et ne laisse
+aucun job tourner seul : la limite n'a tout son effet qu'une fois tous les serveurs à jour. Et quand un ancien serveur reprend une partie des
+jobs d'un nouveau qui a planté, les autres ont l'air d'avoir tourné seuls.
+
+**Droits Redis.** Si l'utilisateur Redis du serveur est limité (ACL), permettez-lui les clés `solid_jobs:crashes:*`. Sans elles, les jobs
+reviennent sans limite, et les logs le disent. Si ses commandes sont permises une à une, il lui faut aussi `HGETALL`, `HLEN`, `HVALS`,
+`HEXISTS` et `PEXPIRE` : sans elles, les jobs d'un serveur qui a planté ne reviennent pas.
 
 ## Protocole du sidecar
 

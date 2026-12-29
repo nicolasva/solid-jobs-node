@@ -179,7 +179,7 @@ test('an acknowledgement that meets an entry that is not a job counts, and the n
 
 // The call of a worker that Redis has received long after it was sent.
 const lateReservation = () => redis.call('EVAL', RESERVE, 4, CHANNEL, CLAIMED, CLAIMS, keyspace.ATTEMPTS,
-  'late-token', 'host:1:x', 0, Date.now() / 1000, keyspace.PUBLICATION_PREFIX);
+  'late-token', 'host:1:x', 0, Date.now() / 1000, keyspace.PUBLICATION_PREFIX, 3);
 
 test('a late reservation takes nothing while the worker has a job', async () => {
   await push(job('first'), job('second'));

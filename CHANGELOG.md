@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.5.0
+
+Avant la mise à jour, si l'utilisateur Redis de vos serveurs est limité (ACL) : permettez-lui les nouvelles clés `solid_jobs:crashes:*`. Si ses
+commandes sont permises une à une, il lui faut aussi `HGETALL`, `HLEN`, `HVALS`, `HEXISTS` et `PEXPIRE` : sans elles, les jobs d'un serveur qui
+a planté ne reviennent pas.
+
+### Ajouté
+
+- **Un job qui arrête son worker ou son serveur à chaque fois ne revient plus sans fin.** Dans Redis, il revient `maxCrashes` fois, 3 par
+  défaut, puis part dans les jobs abandonnés, avec la raison et le nombre de ses crashs. `maxCrashes: null` garde l'ancien comportement.
+  - Les crashs sont comptés dans Redis, une fois chacun, dans le script qui rend le job. Redémarrer tous les serveurs ne les efface pas.
+  - Les autres jobs ne paient pas pour lui. Un job n'est abandonné que s'il tournait seul à son dernier crash : dès le troisième, s'il avait
+    des voisins, le serveur l'exécute seul. Un job seulement préchargé (`--prefetch`) n'est pas compté.
+  - Un arrêt n'est pas un crash, même si le processus est tué avant la fin de ses jobs. Un serveur qui était seulement coupé de Redis
+    retire le crash.
+  - Voir « Quand un job arrête son serveur à chaque fois » dans le README, aussi pour ce qu'on ne peut pas distinguer d'un crash, et pour
+    SolidEngine, qui compte lui-même.
+- L'événement `job.crashed`, à chaque crash d'un job dans Redis. `job.dead` arrive aussi pour un job abandonné de cette façon.
+  `afterFinalFailure` n'est pas appelé dans ce cas.
+
+### Changé
+
+- Quand un worker s'arrête seul, son job retourne dans sa file, et le premier worker libre le prend. Il attendait le remplaçant du sien.
+- Le prochain job d'un serveur peut attendre : quand un job qui a peut-être arrêté plusieurs serveurs doit tourner seul, pendant 60 secondes,
+  ou plus après d'autres crashs. Un avertissement dans les logs donne son identifiant.
+
+### Corrigé
+
+- Les événements du scheduler (`job.recovered`, `job.quarantined`, `job.promotion_blocked`) arrivent à l'instrumenteur de l'application, et ses
+  messages à son logger. Les événements étaient perdus, et les messages allaient sur la sortie d'erreur.
+
 ## 0.4.0
 
 ### Changé

@@ -83,9 +83,9 @@ class Counted extends Task {
   }
 }
 
-// Writes a line to a file, so that it needs no Redis. what: 'fail', 'exit' (the first time), 'halt' (the same, but through
-// a defect after `ms`: no error of a job ends the loop of its worker), 'spin' or 'wait' for `ms`, 'block' in native code for `ms`,
-// 'publish'.
+// Writes a line to a file, so that it needs no Redis. what: 'fail', 'exit' (the first time), 'quit' (each time), 'leave' (as 'quit',
+// once `${file}.leave` exists), 'halt' (as 'exit', but through a defect after `ms`: no error of a job ends the loop of its worker),
+// 'spin' or 'wait' for `ms`, 'block' in native code for `ms`, 'publish'.
 class Marked extends Task {
   static maxFailures = 1;
 
@@ -97,7 +97,8 @@ class Marked extends Task {
     const first = !fs.readFileSync(file, 'utf8').split('\n').includes(line);
     fs.appendFileSync(file, `${line}\n`);
     if (what === 'fail') throw new Error('boom');
-    if (what === 'exit' && first) process.exit(3);
+    while (what === 'leave' && !fs.existsSync(`${file}.leave`)) await new Promise((resolve) => setTimeout(resolve, 10));
+    if (what === 'quit' || what === 'leave' || (what === 'exit' && first)) process.exit(3);
     if (what === 'halt' && first) config().instrumenter = { instrument() { throw new ExecutionHalt('a defect'); } };
     if (what === 'spin') for (const end = Date.now() + ms; Date.now() < end;);
     if (what === 'wait' || what === 'halt') await new Promise((resolve) => setTimeout(resolve, ms));
