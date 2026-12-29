@@ -1,5 +1,43 @@
 # Changelog
 
+## 0.4.0
+
+### Changé
+
+- **Un serveur remplace aussi son scheduler et son heartbeat quand ils s'arrêtent seuls**, comme ses workers. Un défaut les arrêtait pour de
+  bon, et le serveur continuait. Sans scheduler, aucun job planifié ni aucune reprise ne partait plus. Sans heartbeat, un autre serveur
+  pouvait reprendre ses jobs en cours, qui tournaient alors deux fois.
+- Quand une partie du serveur s'arrête seule, les logs donnent son nom, la raison et le job en cours, dans une seule erreur
+  `has ended by itself`. Elle remplace l'avertissement `restarting worker 0`. Voir « Quand une partie du serveur s'arrête seule » dans le
+  README.
+- Un job dont `max_failures` ou `retry_within` est illisible ou infini, parce qu'un autre programme l'a écrit, part dans les échecs avec un
+  avertissement. Un `failure_count` illisible compte pour zéro.
+
+### Ajouté
+
+- L'événement `worker.degraded`, émis chaque fois qu'une partie s'arrête seule. `server.stats().restarts` compte aussi le scheduler et le
+  heartbeat.
+
+### Corrigé
+
+Un worker s'arrêtait dans ces cas, reprenait le même job et s'arrêtait encore. Il ne faisait plus rien d'autre :
+
+- **Un job qui échoue après avoir mis dans ses arguments ce que JSON refuse** : un `BigInt`, un objet qui se contient lui-même, un `toJSON`
+  qui lève une erreur, la moitié d'un emoji. Il est rangé tel qu'il a été publié.
+- Une tâche qui lève une erreur illisible, par exemple `Object.create(null)` ou une erreur dont `message` lève une erreur.
+- Un job dont une option de reprise est un objet, comme `{"toString": 1}`.
+
+Et aussi :
+
+- Un job planifié dont la file est un tel objet part en quarantaine. Il bloquait tous les suivants.
+- Quand l'application arrête elle-même le serveur que reçoit son hook `startup`, la commande se termine. Elle restait, sans serveur.
+- Un worker pour lequel le système n'a plus de thread est essayé à nouveau. Cette erreur arrêtait tout le serveur.
+
+### Limite connue
+
+- Avec Redis, un job qui arrête son worker à chaque fois revient sans fin, par exemple avec `process.exit` ou une promesse rejetée que personne
+  n'attend. Voir « Quand une partie du serveur s'arrête seule » dans le README.
+
 ## 0.3.1
 
 La 0.3.0 n'a pas été publiée : ses nouveautés sont ici. Vérifiée avec Node 20 à 26, Ruby 3.2 à 4.0, et SolidEngine 1.2.1 et 1.3.0.

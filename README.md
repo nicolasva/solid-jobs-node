@@ -267,9 +267,12 @@ for (const entry of await new QuarantinedTasks().tasks()) console.log(entry.reas
 Les intercepteurs de publication s'exécutent quand le job est publié, pas une seconde fois quand il arrive à échéance.
 
 **Résilience aux crashs (chaos proof)** : si un thread worker meurt (exception non interceptée, `process.exit` dans une
-tâche), le Conductor le relance (backoff 100 ms → 5 s) avec le même identifiant ; le nouveau thread reprend le claim laissé
-en suspens et le job est rejoué. Si tout le processus meurt, un autre serveur reprend ses jobs : voir « Quand un serveur disparaît ».
-Limite connue : un job « poison » qui plante le thread à chaque exécution sera rejoué en boucle (avec backoff) sur Redis.
+tâche), le Conductor le relance avec le même identifiant ; le nouveau thread reprend le claim laissé en suspens et le job est rejoué. Voir
+[Quand une partie du serveur s'arrête seule](#quand-une-partie-du-serveur-sarrête-seule). Si tout le processus meurt, un autre serveur reprend
+ses jobs : voir « Quand un serveur disparaît ».
+
+**Options illisibles** : un job dont un autre programme a mal écrit `max_failures` ou `retry_within` n'est pas repris quand il échoue. Il part
+dans les échecs, avec un avertissement.
 
 ## Quand un serveur disparaît
 
@@ -316,6 +319,24 @@ Dans votre propre programme, `await server.stop()` renvoie l'état de chaque wor
 
 Le sidecar ignore les signaux d'arrêt et se termine avec le serveur : systemd, Heroku et Ctrl-C envoient le signal à tous les processus à
 la fois, et les derniers jobs n'auraient plus pu être confirmés.
+
+## Quand une partie du serveur s'arrête seule
+
+Un serveur a des workers, un scheduler et un heartbeat. Chacun travaille jusqu'à l'arrêt du serveur. S'il s'arrête avant, à cause d'un
+défaut ou d'un job qui appelle `process.exit`, le serveur le remplace et continue :
+
+- Une erreur `has ended by itself` donne dans les logs le nom de cette partie, la raison et le job en cours. L'événement `worker.degraded`
+  part aussi vers `config.instrumenter` (`component`, `error_class`, `error_message` et les identifiants du job).
+- Un nouveau worker, ou un nouveau scheduler, prend sa place après 100 ms. S'il n'arrive pas à démarrer, ou si le scheduler s'arrête encore,
+  la pause passe à 500 ms, puis 2 et 5 secondes.
+- Le job en cours tourne à nouveau, dans le même worker. Avec SolidEngine, il revient à la fin de sa réservation.
+
+Pendant ce temps, `server.running()` reste vrai. `server.stats().restarts` compte les remplacements.
+
+**Avec Redis, un job qui arrête son worker à chaque fois revient sans fin**, et les autres jobs de ce worker attendent. C'est le cas d'un job
+qui appelle `process.exit`, mais aussi d'une erreur levée dans un `setTimeout`, ou d'une promesse rejetée que personne n'attend, par exemple
+quand un `await` manque. L'erreur dans les logs donne l'identifiant du job et sa classe : corrigez la tâche, puis redémarrez le serveur. Avec
+SolidEngine, un tel job s'arrête après `max_failures`.
 
 ## Protocole du sidecar
 

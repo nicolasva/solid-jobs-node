@@ -1,6 +1,6 @@
 {
   "name": "solid-jobs-node",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "SolidJobs for Node.js: reliable task runner on worker_threads. The jobs are stored in Redis, through the Ruby solid-redis gem, or in SolidEngine.",
   "license": "LGPL-3.0-or-later",
   "main": "lib/index.js",

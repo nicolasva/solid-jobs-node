@@ -44,7 +44,7 @@ function observer() {
   return { events, instrument: (name, payload) => events.push([name, payload]), names: () => events.map(([name]) => name) };
 }
 
-// Runs an Engine in this thread, with its own connection, until `done()` is true.
+// Runs an Engine in this thread, with its own connection, until `done(engine)` is true.
 async function runEngine(config, done, { identity = 'host:1:engine', processorId = 0, timeout = 10000 } = {}) {
   const local = Blueprint.fromSnapshot(config.snapshot());
   Object.assign(local, { logger: config.logger, instrumenter: config.instrumenter });
@@ -57,7 +57,7 @@ async function runEngine(config, done, { identity = 'host:1:engine', processorId
   try {
     await waitFor(async () => {
       if (failure) throw failure;
-      return done();
+      return done(engine);
     }, { timeout, interval: 20 });
   } finally {
     commands.push('stop');
